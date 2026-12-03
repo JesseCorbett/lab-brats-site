@@ -7,19 +7,12 @@ on:
   workflow_dispatch: # Allows you to trigger it manually from the UI for testing
 
 jobs:
-  update-and-deploy:
+  update:
     runs-on: self-hosted
 
-    # Grant GITHUB_TOKEN the permissions required to make a Pages deployment
     permissions:
       contents: write
-      pages: write      # to deploy to Pages
-      id-token: write   # to verify the deployment originates from an appropriate source
-
-    # Deploy to the github-pages environment
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      pages: write      # for configure-pages metadata lookup
 
     steps:
       - name: Checkout Code
@@ -57,5 +50,41 @@ jobs:
         with:
           path: '.'
 
+  deploy:
+    needs: update
+    runs-on: self-hosted
+
+    # Grant GITHUB_TOKEN the permissions required to make a Pages deployment
+    permissions:
+      pages: write      # to deploy to Pages
+      id-token: write   # to verify the deployment originates from an appropriate source
+
+    # Deploy to the github-pages environment
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry_1.outputs.page_url || steps.deployment_retry_2.outputs.page_url }}
+
+    steps:
       - name: Publish Changes
-        uses: actions/deploy-pages@v4
+        id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before retrying deploy (1/2)
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 15
+
+      - name: Publish Changes (retry 1/2)
+        id: deployment_retry_1
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before retrying deploy (2/2)
+        if: steps.deployment_retry_1.outcome == 'failure'
+        run: sleep 45
+
+      - name: Publish Changes (retry 2/2)
+        id: deployment_retry_2
+        if: steps.deployment_retry_1.outcome == 'failure'
+        uses: actions/deploy-pages@v5
