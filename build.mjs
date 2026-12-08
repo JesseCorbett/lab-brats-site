@@ -3,6 +3,8 @@ import * as cheerio from 'cheerio'
 import fs from 'node:fs'
 import people from './people.json' with { type: 'json' }
 
+fs.mkdirSync('screenshots', { recursive: true })
+
 const updates = []
 
 const randomizedKeys = Object.keys(people).sort(() => 0.5 - Math.random())
@@ -85,9 +87,9 @@ for (const person of randomizedKeys) {
     console.log(`Fetching Twitch ${accounts.twitch}`)
     try {
       await page.goto(`https://www.twitch.tv/${accounts.twitch}`)
-      const count = await page.getByText(/\d+K followers/)
-      const followers = await count.innerText()
-      updates.push({ key: `${person}-twitch`, value: followers.split(' ')[0] })
+      const count = page.getByText(/[\d.]+[KM] followers/i).first()
+      const followers = (await count.innerText()).trim().split(/\s+/)[0]
+      updates.push({ key: `${person}-twitch`, value: followers })
     } catch (e) {
       console.error(`Error fetching Twitch followers for ${person}:`, e)
     } finally {
@@ -98,9 +100,29 @@ for (const person of randomizedKeys) {
     console.log(`Fetching YouTube ${accounts.youtube}`)
     try {
       await page.goto(`https://www.youtube.com/${accounts.youtube}`)
-      const count = await page.getByText(/\d+K subscribers/)
-      const followers = await count.innerText()
-      updates.push({ key: `${person}-youtube`, value: followers.split(' ')[0] })
+      const count = page.locator('#page-header [aria-label*="subscribers"]').first()
+      let followers = null
+      try {
+        await count.waitFor({ timeout: 15000 })
+        const candidate = await count.evaluate((el) => {
+          const firstText = el.childNodes[0]?.textContent?.trim() ?? el.textContent?.trim() ?? ''
+          return firstText.split(/\s+/)[0] || null
+        })
+        if (candidate && /^[\d.,]+[KM]?$/i.test(candidate)) {
+          followers = candidate
+        }
+      } catch {
+        // Fall through to ytInitialData fallback
+      }
+      if (!followers) {
+        followers = await page.evaluate(() => {
+          const stats = window.ytInitialData?.microformat?.microformatDataRenderer
+            ?.channelProfileMicroformatDetails?.profilePage?.mainEntity?.interactionStatistic
+          return stats?.find(s => s.interactionType?.type === 'FollowAction')?.userInteractionCount ?? null
+        })
+      }
+      if (!followers) throw new Error('Could not find YouTube subscriber count')
+      updates.push({ key: `${person}-youtube`, value: followers })
     } catch (e) {
       console.error(`Error fetching YouTube followers for ${person}:`, e)
     } finally {
@@ -132,7 +154,24 @@ const parseValue = (v) => {
   return isNaN(n) ? 0 : n * multiplier
 }
 
-for (const update of updates) {
+// Fall back to the last published count for anything we couldn't scrape so the totals stay roughly correct
+const fallbacks = []
+if (fs.existsSync('index.html')) {
+  const $existing = cheerio.load(fs.readFileSync('index.html', 'utf8'))
+  for (const [person, accounts] of Object.entries(people)) {
+    for (const platform of Object.keys(accounts)) {
+      const key = `${person}-${platform}`
+      if (!accounts[platform] || updates.some(u => u.key === key)) continue
+      const existing = $existing(`[data-${key}]`).first().text().trim()
+      if (existing) {
+        console.info(`Using existing ${key} value ${existing} for totals`)
+        fallbacks.push({ key, value: existing })
+      }
+    }
+  }
+}
+
+for (const update of [...updates, ...fallbacks]) {
   const platform = update.key.split('-').pop()
   platformTotals[platform] = (platformTotals[platform] || 0) + parseValue(update.value)
 }
